@@ -1,0 +1,64 @@
+import Anthropic from "@anthropic-ai/sdk";
+import { z } from "zod";
+import { zodOutputFormat } from "@anthropic-ai/sdk/helpers/zod";
+
+const SYSTEM_PROMPT = `You are a supply-chain analyst. Given recent sales history, current on-hand inventory, lead time, and any external demand signals, produce a reorder recommendation. Be conservative when signals are weak. Prefer round case-pack quantities. Cite the dominant signal driving the recommendation.`;
+
+const RecommendationSchema = z.object({
+  sku: z.string(),
+  reorder_quantity: z.number().int().nonnegative(),
+  recommended_safety_stock: z.number().int().nonnegative(),
+  forecast_horizon_days: z.number().int().positive(),
+  forecast_units: z.number().nonnegative(),
+  confidence: z.enum(["low", "medium", "high"]),
+  dominant_signal: z.string(),
+  rationale: z.string(),
+});
+
+export type Recommendation = z.infer<typeof RecommendationSchema>;
+
+export interface DemandInput {
+  sku: string;
+  recent_sales_units_per_day: number[];
+  on_hand_units: number;
+  lead_time_days: number;
+  case_pack_size: number;
+  external_signals?: string[];
+}
+
+const client = new Anthropic();
+
+export async function recommendReorder(input: DemandInput): Promise<Recommendation> {
+  const userText = buildUserMessage(input);
+  if (userText.trim().length === 0) {
+    throw new Error("recommendReorder: user message is empty after rendering");
+  }
+  const stream = client.messages.stream({
+    model: "claude-opus-4-7",
+    max_tokens: 16000,
+    system: [{ type: "text", text: SYSTEM_PROMPT, cache_control: { type: "ephemeral" } }],
+    messages: [{ role: "user", content: userText }],
+  });
+  const message = await stream.finalMessage();
+  const textBlock = message.content.find((b): b is Anthropic.TextBlock => b.type === "text");
+  if (!textBlock) {
+    throw new Error(`model returned no text block (stop_reason=${message.stop_reason})`);
+  }
+  return RecommendationSchema.parse(JSON.parse(textBlock.text));
+}
+
+function buildUserMessage(input: DemandInput): string {
+  const sales = input.recent_sales_units_per_day;
+  if (sales.length === 0) throw new Error("recent_sales_units_per_day must not be empty");
+  const signals = input.external_signals ?? [];
+  return [
+    `SKU: ${input.sku}`,
+    `Recent daily sales (oldest → newest): ${sales.join(", ")}`,
+    `On-hand inventory: ${input.on_hand_units} units`,
+    `Supplier lead time: ${input.lead_time_days} days`,
+    `Case pack size: ${input.case_pack_size}`,
+    signals.length > 0 ? `External signals:\n- ${signals.join("\n- ")}` : "External signals: none",
+    "",
+    "Produce the recommendation in the required schema.",
+  ].join("\n");
+}
