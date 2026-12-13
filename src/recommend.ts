@@ -47,7 +47,7 @@ export async function recommendReorder(input: DemandInput): Promise<Recommendati
   return RecommendationSchema.parse(JSON.parse(textBlock.text));
 }
 
-function buildUserMessage(input: DemandInput): string {
+export function buildUserMessage(input: DemandInput): string {
   const sales = input.recent_sales_units_per_day;
   if (sales.length === 0) throw new Error("recent_sales_units_per_day must not be empty");
   const signals = input.external_signals ?? [];
