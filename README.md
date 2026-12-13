@@ -12,10 +12,24 @@ AI-powered demand forecasting and reorder recommendations for supply chain manag
 
 ```bash
 npm install
-npm start
+cp .env.example .env  # add your ANTHROPIC_API_KEY
+npm start             # analyze default SKU
+npx tsx src/index.ts CUSTOM-SKU-123  # analyze a specific SKU
 ```
 
 Requires an `ANTHROPIC_API_KEY` environment variable.
+
+## Architecture
+
+```
+src/
+├── index.ts       # CLI entrypoint — accepts SKU arg, logs timing
+└── recommend.ts   # Core logic — builds prompt, calls Claude, validates response
+```
+
+The recommendation engine uses Claude's structured output (Zod schema) to guarantee
+valid JSON responses. Retries with exponential backoff on API overload. Model is
+configurable via the `options` parameter.
 
 ## Example output
 
