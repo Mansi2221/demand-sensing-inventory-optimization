@@ -33,16 +33,16 @@ export async function recommendReorder(input: DemandInput): Promise<Recommendati
   if (userText.trim().length === 0) {
     throw new Error("recommendReorder: user message is empty after rendering");
   }
-  const stream = client.messages.stream({
-    model: "claude-opus-4-7",
+  const response = await client.messages.create({
+    model: "claude-sonnet-4-20250514",
     max_tokens: 16000,
     system: [{ type: "text", text: SYSTEM_PROMPT, cache_control: { type: "ephemeral" } }],
     messages: [{ role: "user", content: userText }],
+    ...zodOutputFormat(RecommendationSchema, "recommendation"),
   });
-  const message = await stream.finalMessage();
-  const textBlock = message.content.find((b): b is Anthropic.TextBlock => b.type === "text");
+  const textBlock = response.content.find((b): b is Anthropic.TextBlock => b.type === "text");
   if (!textBlock) {
-    throw new Error(`model returned no text block (stop_reason=${message.stop_reason})`);
+    throw new Error(`model returned no text block (stop_reason=${response.stop_reason})`);
   }
   return RecommendationSchema.parse(JSON.parse(textBlock.text));
 }
