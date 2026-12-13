@@ -1,6 +1,7 @@
 import Anthropic from "@anthropic-ai/sdk";
 import { z } from "zod";
 import { zodOutputFormat } from "@anthropic-ai/sdk/helpers/zod";
+import { ValidationError, RateLimitError } from "./errors.js";
 
 const SYSTEM_PROMPT = `You are a supply-chain analyst. Given recent sales history, current on-hand inventory, lead time, and any external demand signals, produce a reorder recommendation. Be conservative when signals are weak. Prefer round case-pack quantities. Cite the dominant signal driving the recommendation.`;
 
@@ -28,14 +29,34 @@ export interface DemandInput {
 
 const client = new Anthropic();
 
+/** Validate demand input fields before sending to the API. */
+export function validateInput(input: DemandInput): void {
+  if (!input.sku || input.sku.trim().length === 0) {
+    throw new ValidationError("sku", "must be a non-empty string");
+  }
+  if (input.recent_sales_units_per_day.length === 0) {
+    throw new ValidationError("recent_sales_units_per_day", "must not be empty");
+  }
+  if (input.recent_sales_units_per_day.some((v) => v < 0 || !Number.isFinite(v))) {
+    throw new ValidationError("recent_sales_units_per_day", "all values must be finite non-negative numbers");
+  }
+  if (input.on_hand_units < 0) {
+    throw new ValidationError("on_hand_units", "must be non-negative");
+  }
+  if (input.lead_time_days <= 0 || !Number.isInteger(input.lead_time_days)) {
+    throw new ValidationError("lead_time_days", "must be a positive integer");
+  }
+  if (input.case_pack_size <= 0 || !Number.isInteger(input.case_pack_size)) {
+    throw new ValidationError("case_pack_size", "must be a positive integer");
+  }
+}
+
 export async function recommendReorder(
   input: DemandInput,
   options?: { model?: string; maxRetries?: number },
 ): Promise<Recommendation> {
+  validateInput(input);
   const userText = buildUserMessage(input);
-  if (userText.trim().length === 0) {
-    throw new Error("recommendReorder: user message is empty after rendering");
-  }
   const model = options?.model ?? "claude-sonnet-4-20250514";
   const maxRetries = options?.maxRetries ?? 2;
   let lastError: Error | undefined;
@@ -56,9 +77,15 @@ export async function recommendReorder(
       return RecommendationSchema.parse(JSON.parse(textBlock.text));
     } catch (err) {
       lastError = err instanceof Error ? err : new Error(String(err));
-      if (attempt < maxRetries && lastError.message.includes("overloaded")) {
-        await new Promise((r) => setTimeout(r, 1000 * (attempt + 1)));
+      const isRetryable =
+        lastError.message.includes("overloaded") || lastError.message.includes("rate_limit");
+      if (attempt < maxRetries && isRetryable) {
+        const backoffMs = 1000 * Math.pow(2, attempt);
+        await new Promise((r) => setTimeout(r, backoffMs));
         continue;
+      }
+      if (lastError.message.includes("rate_limit")) {
+        throw new RateLimitError(Date.now() + 60_000);
       }
       throw lastError;
     }
@@ -68,7 +95,7 @@ export async function recommendReorder(
 
 export function buildUserMessage(input: DemandInput): string {
   const sales = input.recent_sales_units_per_day;
-  if (sales.length === 0) throw new Error("recent_sales_units_per_day must not be empty");
+  if (sales.length === 0) throw new ValidationError("recent_sales_units_per_day", "must not be empty");
   const signals = input.external_signals ?? [];
   return [
     `SKU: ${input.sku}`,
