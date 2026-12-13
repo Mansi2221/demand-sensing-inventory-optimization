@@ -28,23 +28,42 @@ export interface DemandInput {
 
 const client = new Anthropic();
 
-export async function recommendReorder(input: DemandInput): Promise<Recommendation> {
+export async function recommendReorder(
+  input: DemandInput,
+  options?: { model?: string; maxRetries?: number },
+): Promise<Recommendation> {
   const userText = buildUserMessage(input);
   if (userText.trim().length === 0) {
     throw new Error("recommendReorder: user message is empty after rendering");
   }
-  const response = await client.messages.create({
-    model: "claude-sonnet-4-20250514",
-    max_tokens: 16000,
-    system: [{ type: "text", text: SYSTEM_PROMPT, cache_control: { type: "ephemeral" } }],
-    messages: [{ role: "user", content: userText }],
-    ...zodOutputFormat(RecommendationSchema, "recommendation"),
-  });
-  const textBlock = response.content.find((b): b is Anthropic.TextBlock => b.type === "text");
-  if (!textBlock) {
-    throw new Error(`model returned no text block (stop_reason=${response.stop_reason})`);
+  const model = options?.model ?? "claude-sonnet-4-20250514";
+  const maxRetries = options?.maxRetries ?? 2;
+  let lastError: Error | undefined;
+
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    try {
+      const response = await client.messages.create({
+        model,
+        max_tokens: 16000,
+        system: [{ type: "text", text: SYSTEM_PROMPT, cache_control: { type: "ephemeral" } }],
+        messages: [{ role: "user", content: userText }],
+        ...zodOutputFormat(RecommendationSchema, "recommendation"),
+      });
+      const textBlock = response.content.find((b): b is Anthropic.TextBlock => b.type === "text");
+      if (!textBlock) {
+        throw new Error(`model returned no text block (stop_reason=${response.stop_reason})`);
+      }
+      return RecommendationSchema.parse(JSON.parse(textBlock.text));
+    } catch (err) {
+      lastError = err instanceof Error ? err : new Error(String(err));
+      if (attempt < maxRetries && lastError.message.includes("overloaded")) {
+        await new Promise((r) => setTimeout(r, 1000 * (attempt + 1)));
+        continue;
+      }
+      throw lastError;
+    }
   }
-  return RecommendationSchema.parse(JSON.parse(textBlock.text));
+  throw lastError!;
 }
 
 export function buildUserMessage(input: DemandInput): string {
